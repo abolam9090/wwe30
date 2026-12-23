@@ -26,6 +26,60 @@ function Get-Edition([string]$main,[string]$merc){
     }
     throw 'Use English Steam or English GOG hotfix4. Check both game EXEs.'
 }
+function Split-MsvcLongHlslLiterals([string]$Path) {
+    # Affected MSVC toolsets report C2026 when one source literal exceeds
+    # 16,380 single-byte characters. Split verified upstream HLSL raw strings into adjacent
+    # raw-string tokens. C++ concatenates adjacent literals, preserving every
+    # shader byte and the runtime source exactly.
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $source = [IO.File]::ReadAllText($Path, $utf8)
+    $pattern = [regex]::new('R"HLSL\((.*?)\)HLSL"', [Text.RegularExpressions.RegexOptions]::Singleline)
+    $matches = $pattern.Matches($source)
+    if ($matches.Count -lt 2) { throw 'Expected the two pinned 3DD HLSL source literals in model_gpu.h.' }
+
+    $builder = [Text.StringBuilder]::new()
+    $cursor = 0
+    $splitCount = 0
+    foreach ($match in $matches) {
+        [void]$builder.Append($source.Substring($cursor, $match.Index - $cursor))
+        $body = $match.Groups[1].Value
+        if ($utf8.GetByteCount($body) -gt 12000) {
+            $parts = [Collections.Generic.List[string]]::new()
+            $chunk = [Text.StringBuilder]::new()
+            $chunkBytes = 0
+            foreach ($line in [regex]::Split($body, '(?<=\n)')) {
+                $lineBytes = $utf8.GetByteCount($line)
+                if ($lineBytes -gt 12000) { throw 'A single HLSL line exceeds the safe MSVC literal chunk size.' }
+                if ($chunk.Length -gt 0 -and ($chunkBytes + $lineBytes) -gt 12000) {
+                    $parts.Add($chunk.ToString())
+                    [void]$chunk.Clear()
+                    $chunkBytes = 0
+                }
+                [void]$chunk.Append($line)
+                $chunkBytes += $lineBytes
+            }
+            if ($chunk.Length -gt 0) { $parts.Add($chunk.ToString()) }
+            if (($parts -join '') -cne $body) { throw 'HLSL split verification failed; source text would change.' }
+
+            for ($i = 0; $i -lt $parts.Count; $i++) {
+                if ($i -gt 0) { [void]$builder.Append([Environment]::NewLine) }
+                [void]$builder.Append('R"HLSL(')
+                [void]$builder.Append($parts[$i])
+                [void]$builder.Append(')HLSL"')
+            }
+            $splitCount++
+        } else {
+            [void]$builder.Append($match.Value)
+        }
+        $cursor = $match.Index + $match.Length
+    }
+    [void]$builder.Append($source.Substring($cursor))
+    if ($splitCount -eq 0) { throw 'No oversized HLSL literals were found; refusing an unexpected source layout.' }
+
+    [IO.File]::WriteAllText($Path, $builder.ToString(), $utf8)
+    Write-Host "MSVC C2026 compatibility: split $splitCount oversized HLSL literal(s) into adjacent chunks; shader text preserved."
+}
+
 $local=Join-Path $PSScriptRoot 'LocalBuild'
 if($Action -eq 'Build'){
     . "$PSScriptRoot\Integration.ps1"
@@ -54,6 +108,7 @@ if($Action -eq 'Build'){
     }
     [IO.File]::Copy("$SourcePath\build.cmd","$temp\work\build.cmd",$false)
     Confirm-Digest "$temp\work\build.cmd" '94D884DF8544188A388E82F09EF16F6F4379A38F4C067B12E23CE8F64DEE4653'
+    Split-MsvcLongHlslLiterals "$temp\work\src\model_gpu.h"
     Add-AimWalk "$temp\work\src"
     Write-Host 'Verified 79 upstream source files and the build script. Compiling AimWalk...'
     Push-Location -LiteralPath "$temp\work"
