@@ -9,6 +9,7 @@ inline Update nativeUpdate=nullptr;
 inline Translate nativeTranslate=nullptr;
 inline Library clips;
 inline Walk state;
+inline ActionState actions;
 inline bool ready=false;
 inline uint64_t verified=0;
 // 3DD calls this after it has recognized the active English EXE, before
@@ -41,7 +42,7 @@ inline bool r2Held(){
  int count=read<int32_t>(manager+0xa0d74);
  return count>=1&&count<=10&&manager[0x104+55]!=0;
 }
-inline void idle(){state.clear();aimcam::stop();}
+inline void idle(){state.clear();actions.reset();aimcam::stop();}
 inline void __cdecl update(uint8_t* p,uintptr_t a,uintptr_t b){
  if(!ready||!enabled||moviePlaying||p!=reinterpret_cast<uint8_t*>(gameBase+0x65cbf4)||!playerModel(p[0x4a])||
     family(p[0x46])==None||p[4]!=1||p[5]!=5||p[6]>2||re3modern::gSuspended||
@@ -63,6 +64,8 @@ inline void __cdecl update(uint8_t* p,uintptr_t a,uintptr_t b){
  nativeUpdate(p,a,b);
  held=(held&~mask)|saveH;edge=(edge&~mask)|saveE;
  if(!valid(p)||p[0x46]!=weapon||room!=region()){idle();return;}
+ actions.tick((GetAsyncKeyState('C')&0x8000)!=0,
+              (GetAsyncKeyState(0x20)&0x8000)!=0,GetTickCount());
  const int speed=advance(state,clips,p,dir,room,stepScale);
  // The zone query runs before the player update. A request caused by the
  // final step can therefore arrive on the first tick after releasing R2.
@@ -84,12 +87,18 @@ inline void __cdecl update(uint8_t* p,uintptr_t a,uintptr_t b){
  if(!(seen&mark)){seen|=mark;log("AIM_WALK motion model=%d weapon=%02x direction=%d speed=%d",int(p[0x4a]),weapon,dir,speed);}
 }
 inline void render(std::vector<M>& bones,const void* actor){
- if(!ready||actor!=reinterpret_cast<const void*>(gameBase+0x65cbf4)||!state.mix)return;
+ if(!ready||actor!=reinterpret_cast<const void*>(gameBase+0x65cbf4))return;
  auto p=static_cast<const uint8_t*>(actor);
- if(!valid(p)||p[0x4a]!=state.model||p[0x46]!=state.weapon||state.room!=region()){idle();return;}
- if(pose(bones,state,clips,read<int16_t>(p+0x6e))){
+ if(!valid(p)){idle();return;}
+ if(state.mix&&(p[0x4a]!=state.model||p[0x46]!=state.weapon||state.room!=region()))state.clear();
+ if(state.mix&&pose(bones,state,clips,read<int16_t>(p+0x6e))){
   unsigned mark=1u<<(16+(p[0x4a]==8?3:0)+int(family(state.weapon)));
-  if(!(seen&mark)){seen|=mark;log("AIM_WALK pose model=%u weapon=%02x frames=%u",unsigned(p[0x4a]),state.weapon,clips.clip[family(state.weapon)][state.direction<0].count);}
+  if(!(seen&mark)){seen|=mark;log("AIM_WALK pose model=%u weapon=%02x frames=%u",unsigned(p[0x4a]),p[0x46],clips.clip[family(p[0x46])][state.direction<0].count);}
+ }
+ const float hop=actions.hop(GetTickCount());
+ if((actions.crouch>.001f||hop>.001f)&&actionPose(bones,actions.crouch,hop)){
+  const unsigned mark=1u<<(28+(hop>.001f?1:0));
+  if(!(seen&mark)){seen|=mark;log("AIM_WALK action %s",hop>.001f?"visual hop":"crouch");}
  }
 }
 inline void applyMagnum(std::vector<M>& bones,MagnumArm& arm,const void* actor,uint32_t serial){
@@ -123,6 +132,6 @@ inline void install(bool models){
  if(!VirtualProtect(entry,sizeof(*entry),PAGE_READWRITE,&old)){log("AIM_WALK cannot update dispatch");return;}
  *entry=update;ready=true;
  VirtualProtect(entry,sizeof(*entry),old,&junk);
- log("AIM_WALK ready 1.4 standalone (3DD 1.60): R2, native camera cuts, HD follow, Jill one-handed Magnum.");
+ log("AIM_WALK ready 1.4 Actions: R2 walk; hold C crouch; tap Space visual hop.");
 }
 }
