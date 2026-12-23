@@ -2,6 +2,7 @@
 // Standalone aim walk. Generate motion from stride, cadence and support phase.
 #include "model_motion_smoothing.h"
 #include <fstream>
+#include <algorithm>
 #include <array>
 #include <vector>
 #include <cmath>
@@ -96,6 +97,29 @@ struct Walk{
  float mix=0;bool walking=false;int lastX=0,lastZ=0;uint32_t room=0;
  void clear(){*this=Walk{};}
 };
+// Optional visual actions layered over the AimWalk pose. These actions only
+// affect the rendered HD skeleton; they do not change game collision or physics.
+struct ActionState {
+ float crouch=0.f;
+ bool jumpDown=false,jumping=false;
+ uint32_t jumpStart=0;
+ void reset(){*this=ActionState{};}
+ void tick(bool crouchKey,bool jumpKey,uint32_t now){
+  const float target=crouchKey?1.f:0.f;
+  crouch+=(target-crouch)*.22f;
+  if(std::abs(target-crouch)<.004f)crouch=target;
+  if(jumpKey&&!jumpDown&&!jumping&&!crouchKey){
+   jumping=true;jumpStart=now?now:1u;
+  }
+  jumpDown=jumpKey;
+  if(jumping&&uint32_t(now-jumpStart)>=620u)jumping=false;
+ }
+ float hop(uint32_t now) const {
+  if(!jumping)return 0.f;
+  const float t=(std::min)(1.f,float(uint32_t(now-jumpStart))/620.f);
+  return std::sin(3.14159265358979323846f*t);
+ }
+};
 inline bool valid(const uint8_t* p){
  return playerModel(p[0x4a])&&p[4]==1&&p[5]==5&&(p[6]==1||p[6]==2)
  &&p[8]>=15&&!(p[0x47]&128)&&read<int16_t>(p+0xcc)>0&&family(p[0x46])!=None;
@@ -164,6 +188,78 @@ inline bool pose(std::vector<M>& bones,const Walk& w,const Library& lib,int yaw)
  float offset=plane-(std::max)(next[3].m[7],next[6].m[7]);
  if(!std::isfinite(offset)||std::abs(offset)>420.f)return false;
  for(int i=0;i<7;i++){next[i].m[7]+=offset;bones[i+8]=next[i];}
+ return true;
+}
+// Blend crouch / hop offsets into the two leg chains while retaining each
+// source frame's joint translations and segment lengths. Bone 8 is the pelvis;
+// 9-11 and 12-14 are the left and right leg chains.
+inline bool actionPose(std::vector<M>& bones,float crouch,float hop){
+ if(bones.size()!=15)return false;
+ crouch=(std::max)(0.f,(std::min)(1.f,crouch));
+ hop=(std::max)(0.f,(std::min)(1.f,hop));
+ if(crouch<.001f&&hop<.001f)return false;
+ M base[15],next[15];
+ for(int i=0;i<15;i++)base[i]=next[i]=bones[i];
+ const float drop=96.f*crouch;
+ for(int i=0;i<=8;i++)next[i].m[7]+=drop;
+ const float hipAngle=-.34f*crouch-.22f*hop;
+ const float kneeAngle=.92f*crouch+1.08f*hop;
+ const float footAngle=-.58f*crouch-.82f*hop;
+ auto copyTranslation=[](M& dst,const M& src){
+  for(unsigned k=3;k<12;k+=4)dst.m[k]=src.m[k];
+ };
+ auto keepLength=[](M& end,const M& start,const M& oldEnd,const M& oldStart){
+  float wanted=0.f,actual=0.f;
+  for(unsigned k=3;k<12;k+=4){
+   const float a=oldEnd.m[k]-oldStart.m[k];
+   const float b=end.m[k]-start.m[k];
+   wanted+=a*a;actual+=b*b;
+  }
+  if(!(wanted>1.f&&actual>1.f))return false;
+  const float correction=std::sqrt(wanted/actual);
+  if(!std::isfinite(correction)||correction<.5f||correction>2.f)return false;
+  for(unsigned k=3;k<12;k+=4)end.m[k]=start.m[k]+(end.m[k]-start.m[k])*correction;
+  return re3model::Finite(end);
+ };
+ for(int side=0;side<2;side++){
+  const int h=side?12:9,k=side?13:10,f=side?14:11;
+  M inv,local,target,world;
+  if(!re3motion::Inverse(base[8],inv))return false;
+  local=Multiply(inv,base[h]);
+  target=Multiply(local,axis(2,hipAngle));copyTranslation(target,local);
+  world=Multiply(next[8],target);
+  if(!keepLength(world,next[8],base[h],base[8]))return false;
+  next[h]=world;
+  if(!re3motion::Inverse(base[h],inv))return false;
+  local=Multiply(inv,base[k]);
+  target=Multiply(local,axis(2,kneeAngle));copyTranslation(target,local);
+  world=Multiply(next[h],target);
+  if(!keepLength(world,next[h],base[k],base[h]))return false;
+  next[k]=world;
+  if(!re3motion::Inverse(base[k],inv))return false;
+  local=Multiply(inv,base[f]);
+  target=Multiply(local,axis(2,footAngle));copyTranslation(target,local);
+  world=Multiply(next[k],target);
+  if(!keepLength(world,next[k],base[f],base[k]))return false;
+  next[f]=world;
+ }
+ // A crouch keeps the feet near their original floor plane. A hop deliberately
+ // lifts the whole rendered skeleton and therefore skips this ground alignment.
+ if(crouch>.001f&&hop<.001f){
+  const float plane=(std::max)(base[11].m[7],base[14].m[7]);
+  const float lowest=(std::max)(next[11].m[7],next[14].m[7]);
+  const float offset=plane-lowest;
+  if(!std::isfinite(offset)||std::abs(offset)>260.f)return false;
+  for(int i=0;i<15;i++)next[i].m[7]+=offset;
+ }
+ if(hop>.001f){
+  const float lift=210.f*hop;
+  for(int i=0;i<15;i++)next[i].m[7]-=lift;
+ }
+ for(int i=0;i<15;i++){
+  if(!re3model::Finite(next[i]))return false;
+  bones[i]=next[i];
+ }
  return true;
 }
 } // aimwalk
