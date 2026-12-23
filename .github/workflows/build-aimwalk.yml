@@ -1,4 +1,4 @@
-name: Build AimWalk 1.4
+name: Build AimWalk 1.4 (ReShade + Actions)
 
 on:
   workflow_dispatch:
@@ -8,18 +8,24 @@ permissions:
 
 jobs:
   build:
-    name: Verify source and compile 32-bit DLL
+    name: Verify source and compile 32-bit ReShade-enabled DLL
     runs-on: windows-2022
     steps:
       - name: Check out private build kit
         uses: actions/checkout@v4
 
-      - name: Check required kit files
+      - name: Set up Python for the ReShade loader shim
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check required kit files and helper syntax
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $required = @(
             'AimWalk.ps1',
+            'Add-ReShadeShim.py',
             'Integration.ps1',
             'source.sha256',
             'aim/aim_walk.h',
@@ -32,6 +38,8 @@ jobs:
               throw "Missing build-kit file: $file"
             }
           }
+          python -m py_compile Add-ReShadeShim.py
+          if ($LASTEXITCODE -ne 0) { throw 'ReShade loader helper syntax check failed.' }
 
       - name: Download pinned 3DD source, verify hashes, and compile
         shell: pwsh
@@ -39,7 +47,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           & "$env:GITHUB_WORKSPACE\AimWalk.ps1" -Action Build
 
-      - name: Verify output and write SHA-256 receipt
+      - name: Verify x86, AimWalk Actions, ReShade shim, and SHA-256
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -47,17 +55,26 @@ jobs:
           if ($dlls.Count -ne 1) {
             throw "Expected exactly one compiled DLL, found $($dlls.Count)."
           }
+          $bytes = [IO.File]::ReadAllBytes($dlls[0].FullName)
+          $pe = [BitConverter]::ToInt32($bytes, 60)
+          $ascii = [Text.Encoding]::ASCII.GetString($bytes)
+          if ($bytes.Length -lt 1000000 -or $pe -lt 0 -or $pe + 6 -gt $bytes.Length -or
+              [BitConverter]::ToUInt16($bytes, $pe + 4) -ne 332 -or
+              !$ascii.Contains('AIM_WALK ready 1.4 Actions:') -or
+              !$ascii.Contains('ReShade32.dll') -or !$ascii.Contains('.rsh')) {
+            throw 'The output is missing expected x86/AimWalk/ReShade markers.'
+          }
           $hash = (Get-FileHash -LiteralPath $dlls[0].FullName -Algorithm SHA256).Hash
           if ($dlls[0].BaseName -ne $hash) {
             throw 'The output filename does not match the DLL SHA-256.'
           }
           "SHA256  $hash  $($dlls[0].Name)" | Set-Content -LiteralPath 'LocalBuild/SHA256.txt' -Encoding ascii
-          Write-Host "Verified 32-bit DLL: $($dlls[0].Name)"
+          Write-Host "Verified 32-bit ReShade-enabled DLL: $($dlls[0].Name)"
 
-      - name: Upload compiled DLL only
+      - name: Upload compiled DLL and receipts
         uses: actions/upload-artifact@v4
         with:
-          name: AimWalk-1.4-d3d9-win32
+          name: AimWalk-1.4-ReShade-Actions-win32
           path: |
             LocalBuild/*.dll
             LocalBuild/current.txt
