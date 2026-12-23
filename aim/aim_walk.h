@@ -152,15 +152,13 @@ inline bool pose(std::vector<M>& bones,const Walk& w,const Library& lib,int yaw)
  const Clip& c=lib.clip[family(w.weapon)][w.direction<0];
  if(w.frame>=c.count)return false;
  const Sample& s=c.samples[w.frame];const float t=curve(w.mix);
- // Keep the hip joint anchored to the native body transform. Moving only bone 8
- // sideways/up while the upper torso remains on its native root can separate the
- // waist seam. Apply gait yaw in the existing pelvis frame and preserve its exact
- // native world-space position; the thigh/shin/foot joints provide the stride.
+ // Keep the pelvis transform completely native. The previous implementation
+ // still moved the pelvis during the ankle-height correction below, while the
+ // upper torso stayed put; that is what can open the waist seam. The stride is
+ // now produced only by the two articulated leg chains.
  (void)yaw;
  M next[7];
- M pelvis=Multiply(bones[8],s.local[0]);
- for(unsigned i=3;i<12;i+=4)pelvis.m[i]=bones[8].m[i];
- if(!re3motion::Interpolate(bones[8],pelvis,t,next[0]))return false;
+ next[0]=bones[8];
  // Blend in parent space, then use each 3DD rig's own segment lengths.
  for(int i=9;i<=14;++i){
   int parent=(i==9||i==12)?8:i-1;
@@ -183,11 +181,11 @@ inline bool pose(std::vector<M>& bones,const Walk& w,const Library& lib,int yaw)
   const float correction=std::sqrt(wanted/actual);
   for(unsigned k=3;k<12;k+=4)end.m[k]=start.m[k]+(end.m[k]-start.m[k])*correction;
  }
- // Align the lower ankle to the original stance. Avoid lifting the gun or altering hit tests.
- float plane=(std::max)(bones[11].m[7],bones[14].m[7]);
- float offset=plane-(std::max)(next[3].m[7],next[6].m[7]);
- if(!std::isfinite(offset)||std::abs(offset)>420.f)return false;
- for(int i=0;i<7;i++){next[i].m[7]+=offset;bones[i+8]=next[i];}
+ // Do not translate the pelvis or either entire leg chain to force ankle
+ // alignment. That makes the pelvis leave its native attachment to the torso.
+ // Preserve the calculated joint transforms and let any tiny foot-plane error
+ // be handled by the game's normal ground/contact logic.
+ for(int i=0;i<7;i++)bones[i+8]=next[i];
  return true;
 }
 // Blend crouch / hop offsets into the two leg chains while retaining each
