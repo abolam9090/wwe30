@@ -2,6 +2,7 @@
 #include "aim_walk.h"
 #include "aim_camera.h"
 #include "aim_magnum.h"
+#include <cstdlib>
 namespace aimwalk {
 using Update=void(__cdecl*)(uint8_t*,uintptr_t,uintptr_t);
 using Translate=void(__cdecl*)(uint8_t*,int);
@@ -22,6 +23,11 @@ inline bool supported(){
 // Callback uses the already polled 3DD 1.60 recovery pad. Negative = native input.
 inline int (*recoveryButton)(int)=nullptr;
 inline float stepScale=1.70f;
+// Sideways bias for AimWalk movement, as a percentage of the forward/back step.
+// 15% is roughly an 8.5-degree diagonal. Positive side is the local +Z side;
+// set pilot.ini aim_walk_diagonal_side=-1 to mirror it.
+inline int diagonalPercent=15;
+inline int diagonalSide=1;
 inline unsigned seen=0;
 inline uint32_t region(){
  return read<uint32_t>(reinterpret_cast<uint8_t*>(gameBase+0x661fa6));
@@ -79,7 +85,12 @@ inline void __cdecl update(uint8_t* p,uintptr_t a,uintptr_t b){
  aimcam::start(GetTickCount());
  // Native motion uses a signed local XYZ triple at +C0. The game's regular
  // post-dispatch stage performs environment resolution after this callback.
- int16_t step[3]={int16_t(speed),0,0},before[3];
+ // Add a small, configurable local sideways component to the forward/back
+ // step so the aimed walk follows a slight diagonal rather than a perfectly
+ // straight line. Use abs(speed), so backward movement leans to the same chosen
+ // side instead of mirroring to the opposite side.
+ const int lateral=int(std::lround(float(std::abs(speed))*float(diagonalPercent)*0.01f))*diagonalSide;
+ int16_t step[3]={int16_t(speed),0,int16_t(lateral)},before[3];
  std::memcpy(before,p+0xc0,6);std::memcpy(p+0xc0,step,6);
  nativeTranslate(p,0);
  std::memcpy(p+0xc0,before,6);
@@ -126,12 +137,15 @@ inline void install(bool models){
   log("AIM_WALK inactive: build / dispatch mismatch");return;
  }
  stepScale=float((std::min)(200u,(std::max)(100u,GetPrivateProfileIntA("pilot","aim_walk_scale",170,ini.c_str()))))/100.f;
+ const int requestedDiagonal=int(GetPrivateProfileIntA("pilot","aim_walk_diagonal",15,ini.c_str()));
+ diagonalPercent=(std::max)(0,(std::min)(30,requestedDiagonal));
+ diagonalSide=GetPrivateProfileIntA("pilot","aim_walk_diagonal_side",1,ini.c_str())<0?-1:1;
  clips.build(stepScale);
  nativeUpdate=*entry;nativeTranslate=reinterpret_cast<Translate>(gameBase+0x55e90);
  DWORD old=0,junk=0;
  if(!VirtualProtect(entry,sizeof(*entry),PAGE_READWRITE,&old)){log("AIM_WALK cannot update dispatch");return;}
  *entry=update;ready=true;
  VirtualProtect(entry,sizeof(*entry),old,&junk);
- log("AIM_WALK ready 1.4 Actions: R2 walk; hold C crouch; tap Space visual hop.");
+ log("AIM_WALK ready 1.4 Actions: R2 walk; hold C crouch; tap Space visual hop; diagonal=%d%% side=%d.",diagonalPercent,diagonalSide);
 }
 }
