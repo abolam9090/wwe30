@@ -128,12 +128,14 @@ inline bool pose(std::vector<M>& bones,const Walk& w,const Library& lib,int yaw)
  const Clip& c=lib.clip[family(w.weapon)][w.direction<0];
  if(w.frame>=c.count)return false;
  const Sample& s=c.samples[w.frame];const float t=curve(w.mix);
- const M facing=axis(1,float(yaw&4095)*rad);
+ // Keep the hip joint anchored to the native body transform. Moving only bone 8
+ // sideways/up while the upper torso remains on its native root can separate the
+ // waist seam. Apply gait yaw in the existing pelvis frame and preserve its exact
+ // native world-space position; the thigh/shin/foot joints provide the stride.
+ (void)yaw;
  M next[7];
- M pelvis=Multiply(facing,s.local[0]);
+ M pelvis=Multiply(bones[8],s.local[0]);
  for(unsigned i=3;i<12;i+=4)pelvis.m[i]=bones[8].m[i];
- pelvis.m[3]+=1.45f*s.side*facing.m[2];pelvis.m[11]+=1.45f*s.side*facing.m[10];
- pelvis.m[7]+=1.45f*s.rise;
  if(!re3motion::Interpolate(bones[8],pelvis,t,next[0]))return false;
  // Blend in parent space, then use each 3DD rig's own segment lengths.
  for(int i=9;i<=14;++i){
