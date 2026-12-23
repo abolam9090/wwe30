@@ -117,8 +117,21 @@ if($Action -eq 'Build'){
         if($LASTEXITCODE){throw "Build failed. See $temp\work"}
     } finally {Pop-Location}
     $built="$temp\work\build\d3d9.dll"
+    # Recreate the user's ReShade32.dll loader shim on the freshly compiled
+    # 3DD/AimWalk DLL. The helper validates PE32/x86, Direct3DCreate9 export,
+    # LoadLibraryA import, .rsh section, and the jump to the original entrypoint.
+    $python=(Get-Command python -ErrorAction Stop).Source
+    & $python "$PSScriptRoot\Add-ReShadeShim.py" $built
+    if($LASTEXITCODE -ne 0){throw 'ReShade32.dll loader shim creation failed.'}
     $bytes=[IO.File]::ReadAllBytes($built)
-    if($bytes.Length -lt 1000000 -or [BitConverter]::ToUInt16($bytes,([BitConverter]::ToInt32($bytes,60)+4)) -ne 332 -or ![Text.Encoding]::ASCII.GetString($bytes).Contains('AIM_WALK ready 1.4 standalone (3DD 1.60)')){throw 'Unexpected build output.'}
+    $peOffset=[BitConverter]::ToInt32($bytes,60)
+    $ascii=[Text.Encoding]::ASCII.GetString($bytes)
+    if($bytes.Length -lt 1000000 -or $peOffset -lt 0 -or $peOffset+6 -gt $bytes.Length -or
+       [BitConverter]::ToUInt16($bytes,$peOffset+4) -ne 332 -or
+       !$ascii.Contains('AIM_WALK ready 1.4 Actions:') -or
+       !$ascii.Contains('ReShade32.dll') -or !$ascii.Contains('.rsh')){
+        throw 'Unexpected output: expected an x86 AimWalk Actions DLL with the ReShade32 loader.'
+    }
     $null=[IO.Directory]::CreateDirectory($local)
     Assert-Plain $local
     $hash=Get-Digest $built
@@ -134,7 +147,7 @@ if($Action -eq 'Build'){
 if(!$GamePath){
     Add-Type -AssemblyName System.Windows.Forms
     $picker=New-Object System.Windows.Forms.OpenFileDialog
-    $picker.Title='Select the English ResidentEvil3.exe beside your stock 3DD 1.60 renderer'
+    $picker.Title='Select the English ResidentEvil3.exe in your 3DD 1.60 game folder'
     $picker.Filter='Resident Evil 3 (1999)|ResidentEvil3.exe'
     $picker.FileName='ResidentEvil3.exe'
     try {
@@ -148,32 +161,49 @@ Assert-Plain $game
 $dll="$game\d3d9.dll"
 $backup="$game\d3d9.dll.before-AimWalk-1.4"
 $receipt="$game\AimWalk-1.4.sha256"
+$originalReceipt="$game\AimWalk-1.4-original.sha256"
 $current=Get-Digest $dll
+$nonStockRenderer=($current -ne $stock)
 $installed=$false
+$originalHash=$stock
 if(Test-Path -LiteralPath $receipt){
     Assert-Plain $receipt
     $installed=((Get-Content -LiteralPath $receipt -Raw).Trim() -eq $current -and $current -ne $stock)
 }
+if($installed -and (Test-Path -LiteralPath $originalReceipt)){
+    Assert-Plain $originalReceipt
+    $originalHash=(Get-Content -LiteralPath $originalReceipt -Raw).Trim()
+    if($originalHash -notmatch '^[A-Fa-f0-9]{64}$'){throw 'Invalid original-renderer receipt. Preserve your backup.'}
+}
 if($Action -eq 'Restore'){
-    if($current -eq $stock){Write-Host 'Stock 3DD 1.60 already active.';return}
+    if($current -eq $stock -and !$installed){Write-Host 'Stock 3DD 1.60 already active.';return}
     if(!$installed){throw 'The renderer has changed since installation. No automatic restore.'}
-    Confirm-Digest $backup $stock
-    $source=$backup;$wanted=$stock
+    Confirm-Digest $backup $originalHash
+    $source=$backup;$wanted=$originalHash
 }else{
     $edition=Get-Edition (Get-Digest "$game\ResidentEvil3.exe") (Get-Digest "$game\RE3_MERCE.exe")
     Confirm-Digest "$game\ddraw.dll" '0058B1EDDA05C709702D0CB5346EB866F34FF780DB52EAE27C5495A20C0CA1B9'
-    if($installed){Confirm-Digest $backup $stock;Write-Host "AimWalk 1.4 already active on $edition. Backup verified.";return}
-    if($current -ne $stock){throw 'This add-on needs the stock 3DD 1.60 Full or Lite renderer. Preserve your other mods.'}
+    if($installed){Confirm-Digest $backup $originalHash;Write-Host "AimWalk 1.4 already active on $edition. Original renderer backup verified.";return}
+    if($nonStockRenderer){
+        Write-Warning 'The current d3d9.dll is not the stock 3DD 1.60 renderer. Installing will replace it and may disable features or make the game fail to start. A byte-for-byte backup will be saved, and Restore will put that exact file back.'
+    }
     foreach($file in 'pack','model-pack\jill-standard\model.r3mesh','model-pack\carlos-player\model.r3mesh','pilot.ini'){Assert-Plain "$game\$file"}
     $ini=Get-Content -LiteralPath "$game\pilot.ini" -Raw
     if($ini -notmatch '(?im)^\s*models\s*=\s*1\s*$' -or $ini -match '(?im)^\s*((enabled|aim_walk)\s*=\s*0|model_parity\s*=\s*1)\s*$'){throw 'Enable HD models, remastered mode and aim walking in pilot.ini.'}
-    Write-Host "$edition English and stock 3DD 1.60 verified at $game"
+    Write-Host "$edition English game and 3DD support files verified at $game"
+    if($nonStockRenderer){Write-Host 'Non-stock d3d9.dll detected. The installer will require explicit confirmation before replacement.'}
+    if(!(Test-Path -LiteralPath "$game\ReShade32.dll" -PathType Leaf)){Write-Warning 'ReShade32.dll was not found beside the game EXE. AimWalk will still build, but ReShade will not load until that file is restored beside d3d9.dll.'}
     if($Action -eq 'Check'){return}
-    if((Test-Path -LiteralPath $backup) -or (Test-Path -LiteralPath $receipt)){throw 'A backup or receipt already exists. Keep it safe and check the game folder.'}
+    if($nonStockRenderer){
+        $answer=Read-Host 'To replace this renderer anyway, type REPLACE (anything else cancels)'
+        if($answer -cne 'REPLACE'){throw 'Installation cancelled. Your existing renderer was not changed.'}
+    }
+    if((Test-Path -LiteralPath $backup) -or (Test-Path -LiteralPath $receipt) -or (Test-Path -LiteralPath $originalReceipt)){throw 'A backup or receipt already exists. Keep it safe and check the game folder.'}
     $wanted=(Get-Content -LiteralPath "$local\current.txt" -Raw).Trim()
     if($wanted -notmatch '^[a-f0-9]{64}$' -or $wanted -eq $stock){throw 'Build AimWalk first.'}
     $source="$local\$wanted.dll"
 }
+
 Confirm-Closed
 $id=[guid]::NewGuid().ToString('N')
 $stage="$game\AimWalk-$id.tmp"
@@ -189,16 +219,24 @@ try{
     $replaced=$true
     Confirm-Digest $dll $wanted
     Confirm-Digest $archive $current
-    if(!$installed){[IO.File]::WriteAllText($receipt,$wanted,[Text.Encoding]::ASCII)}
+    if(!$installed){
+        [IO.File]::WriteAllText($receipt,$wanted,[Text.Encoding]::ASCII)
+        [IO.File]::WriteAllText($originalReceipt,$current,[Text.Encoding]::ASCII)
+    }
 }catch{
     if($replaced){[IO.File]::Replace($archive,$dll,$stage);Confirm-Digest $dll $current}
+    if(!$installed){
+        if(Test-Path -LiteralPath $receipt){Remove-Item -LiteralPath $receipt}
+        if(Test-Path -LiteralPath $originalReceipt){Remove-Item -LiteralPath $originalReceipt}
+    }
     throw
 }finally{
     if((Test-Path -LiteralPath $stage) -and (Get-Digest $stage) -eq $wanted){Remove-Item -LiteralPath $stage}
 }
 if($installed){
-    Confirm-Digest $backup $stock
+    Confirm-Digest $backup $originalHash
     Remove-Item -LiteralPath $receipt
+    if(Test-Path -LiteralPath $originalReceipt){Remove-Item -LiteralPath $originalReceipt}
     Remove-Item -LiteralPath $backup
     Write-Host "Restored stock 3DD 1.60. Removed AimWalk saved at $archive"
 }else{
